@@ -1,0 +1,5 @@
+public/
+site/
+recovered_pdf/
+articles_json
+*.zim
