@@ -26,6 +26,7 @@ import math
 import os
 import re
 import shutil
+import subprocess
 import sys
 from collections import Counter, defaultdict
 from pathlib import Path
@@ -40,8 +41,9 @@ ARTICLES_JSON = ROOT / "articles_json"
 PUBLIC = ROOT / "public"
 CAPTURES = PUBLIC / ".wayback-state" / "captures.jsonl"
 RECOVERED = ROOT / "recovered_pdf"
+RESTORED = ROOT / "restored"
 SITE = ROOT / "site"
-MEDIA_ROOTS = [PUBLIC, RECOVERED]
+MEDIA_ROOTS = [PUBLIC, RECOVERED, RESTORED]
 
 INTERNAL_HOST_MARKERS = ("xn--c1acc6aafa1c", "генофонд")
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".svg", ".bmp", ".tif", ".tiff"}
@@ -823,7 +825,7 @@ exclude:
 
     (SITE / "_includes" / "footer.html").write_text(
         """<footer class="site-footer">
-  <p>Генофонд.рф — статическая версия научно-просветительского портала о генетике, антропологии, археологии и этногенезе.</p>
+  <p>Генофонд.рф — архив научно-просветительского портала о генетике, антропологии, археологии и этногенезе.</p>
   <p>Материалы собраны из архивных копий Wayback Machine. <a href="{{ '/about.html' | relative_url }}">О сайте</a></p>
 </footer>
 """,
@@ -869,7 +871,7 @@ layout: default
     {% if page.subtitle %}<p class="subtitle">{{ page.subtitle | escape }}</p>{% endif %}
     <p class="article-meta">
       {% if page.date %}<time datetime="{{ page.date }}">{{ page.date | date: "%d.%m.%Y" }}</time>{% endif %}
-      {% if page.author %}<span class="author">{{ page.author | escape }}</span>{% endif %}
+      {% if page.author_links %}<span class="author">{% for a in page.author_links %}{% if a.url %}<a href="{{ a.url | relative_url }}">{{ a.name | escape }}</a>{% else %}{{ a.name | escape }}{% endif %}{% unless forloop.last %}, {% endunless %}{% endfor %}</span>{% elsif page.author %}<span class="author">{{ page.author | escape }}</span>{% endif %}
       {% if page.comments_count %}<span class="comments-count">Комментариев: {{ page.comments_count }}</span>{% endif %}
     </p>
     {% if page.recovered_from_pdf %}
@@ -877,6 +879,9 @@ layout: default
     {% endif %}
     {% if page.comments_url and page.comments_count > 0 %}
     <p class="comments-link"><a href="{{ page.comments_url | relative_url }}">Комментарии ({{ page.comments_count }})</a></p>
+    {% endif %}
+    {% if page.author_list_url %}
+    <p class="author-list-link"><a href="{{ page.author_list_url | relative_url }}">Все статьи автора</a></p>
     {% endif %}
   </header>
   <div class="article-content">
@@ -1805,23 +1810,34 @@ def main() -> int:
         "layout": "default",
         "title": "Главная",
         "permalink": "/",
-        "description": "Статическая версия научно-просветительского портала Генофонд.рф",
+        "description": "Архив научно-просветительского портала Генофонд.рф",
     }
     (SITE / "index.md").write_text(front_matter(home_front) + "\n".join(home_lines), encoding="utf-8")
 
     about_lines = [
-        "Это статическая Markdown-версия материалов сайта **Генофонд.рф**, "
+        "Это статическая архивная версия материалов сайта **Генофонд.рф**, "
         "собранная из сохранённых копий Wayback Machine.",
         "",
-        "Тексты статей и метаданные извлечены из архива, перекрёстные ссылки "
-        "между материалами по возможности сохранены, изображения, использованные "
-        "в текстах, скопированы в `assets/images`.",
+        "Тексты статей и метаданные извлечены из страниц Wayback Machine, перекрёстные ссылки "
+        "между материалами по возможности сохранены. В архивной версии доступны документы, изображения, "
+        "аудиозаписи с исходного сайта.",
         "",
-        "Сайт оформлен как Jekyll-совместимый проект и подходит для GitHub Pages. "
-        "Статьи находятся в каталоге `articles` и используют общий layout с шапкой, "
-        "левым и правым меню и хлебными крошками.",
+        "Всего 1138 статей, из которых 14 было доступны лишь в pdf-версиях. Текст этих статей восстановлен, "
+        "изображения добавлены в конец статьи, так для pdf сложно автоматически распознать фактическое "
+        "расположение изображений в тексте.",
         "",
-        "Оригинальный сайт: <https://генофонд.рф/>.",
+        "Инструменты архивации опубликованы на Github: <https://github.com/shurshur/genofondrf-archive>.",
+        "",
+        "Команда оригинального сайта «Генофонд.рф» <https://генофонд.рф/>:",
+        "",
+        "* **Балановский Олег Павлович***, координатор сайта, д.б.н., "
+        "рук. лаборатории геномной географии Института общей генетики РАН.",
+        "* **Клейн Лев Самуилович**, научный редактор гуманитарных исследований, "
+        "профессор, д.и.н., археолог, историк.",
+        "* **Балановская Елена Владимировна**, научный редактор естественнонаучных исследований, "
+        "профессор, д.б.н., зав. лаб. популяционной генетики человека Медико-генетического центра.",
+        "* **Маркина Надежда Вячеславовна**, редактор сайта, "
+        "к.б.н., с.н.с. Института общей генетики РАН, научный журналист",
     ]
     about_front = {
         "layout": "page",
@@ -1905,6 +1921,11 @@ jekyll serve
     )
     if missing_images:
         print(f"Missing/uncopied local images: {len(missing_images)} unique paths", flush=True)
+
+    extra_builder = ROOT / "build_extra_sections.py"
+    if extra_builder.exists() and os.environ.get("GENOFOND_SKIP_EXTRA") != "1":
+        print("Running extra sections builder...", flush=True)
+        subprocess.run([sys.executable, str(extra_builder)], check=False)
     return 0
 
 
