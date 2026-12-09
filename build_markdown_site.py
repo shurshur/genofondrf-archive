@@ -42,8 +42,9 @@ PUBLIC = ROOT / "public"
 CAPTURES = PUBLIC / ".wayback-state" / "captures.jsonl"
 RECOVERED = ROOT / "recovered_pdf"
 RESTORED = ROOT / "restored"
+ORIG = ROOT / "orig" / "xn--c1acc6aafa1c.xn--p1ai"
 SITE = ROOT / "site"
-MEDIA_ROOTS = [PUBLIC, RECOVERED, RESTORED]
+MEDIA_ROOTS = ([ORIG] if ORIG.exists() else []) + [PUBLIC, RECOVERED, RESTORED]
 
 INTERNAL_HOST_MARKERS = ("xn--c1acc6aafa1c", "генофонд")
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".svg", ".bmp", ".tif", ".tiff"}
@@ -512,6 +513,14 @@ def render_markdown(article: dict, local_pages: dict, article_pids: set[int],
                 if target_pid in article_pids:
                     fragment = "#" + href.split("#", 1)[1] if "#" in href else ""
                     return f"{target_pid}.html{fragment}"
+                local_file = resolve_reference(href, url_to_local)
+                if local_file:
+                    file_path, rel = local_file
+                    ext = file_path.suffix.lower()
+                    if ext not in IMAGE_EXTS and ext not in {".html", ""}:
+                        asset = file_assets.get(rel)
+                        if asset:
+                            return f"../assets/files/{asset}"
             return href
 
         # Relative links that point to an archived article.
@@ -678,9 +687,17 @@ def render_comment_html(comment: dict, local_pages: dict, article_pids: set[int]
                     continue
         if href.startswith(("http://", "https://")):
             continue
-        # Do not leave links to local archive filenames.
-        if not href.startswith("/"):
-            a.unwrap()
+        # Root-relative links are only kept for real site sections. Other
+        # absolute paths (e.g. /Users/... or /MyDocuments/... left in old
+        # comments) are filesystem paths that do not exist in the archive.
+        if href.startswith("/"):
+            known = (
+                "/articles/", "/categories/", "/dictionary/", "/qa/",
+                "/authors/", "/toc/", "/comments/", "/assets/",
+            )
+            if href == "/" or href.startswith(known):
+                continue
+        a.unwrap()
 
     html_text = str(soup)
     # Protect Jekyll from accidental Liquid-looking text in comments.
@@ -1433,6 +1450,25 @@ def main() -> int:
             scan_fragment(comment.get("content_html") or "")
 
     copy_sources = embedded | linked
+
+    # The web-archive downloader saved every external dependency under
+    # public/_hosts. Preserve all of them, even the ones not referenced by the
+    # extracted HTML (avatars, fonts, tracking pixels, etc.), so that nothing
+    # from the original archive is lost.
+    hosts_root = PUBLIC / "_hosts"
+    hosts_rel: set[str] = set()
+    if hosts_root.is_dir():
+        for path in hosts_root.rglob("*"):
+            if not path.is_file():
+                continue
+            rel = path.relative_to(PUBLIC).as_posix()
+            hosts_rel.add(rel)
+            ext = path.suffix.lower()
+            if ext in IMAGE_EXTS or (not ext and sniff_image_ext(path)):
+                copy_sources.add(rel)
+            else:
+                file_refs.add(rel)
+
     print(
         f"Images: {len(embedded)} embedded, {len(linked)} linked; "
         f"copying {len(copy_sources)} images and {len(file_refs)} files...",
@@ -1495,6 +1531,17 @@ def main() -> int:
         f"Copied {len(set(file_assets.values()))} document/media files "
         f"({files_bytes / 1e6:.1f} MB).",
         flush=True,
+    )
+
+    # Remember files copied from public/_hosts so that the extra-sections
+    # builder does not prune unreferenced external dependencies.
+    preserved_hosts = {
+        "images": sorted({assets[r] for r in hosts_rel if r in assets}),
+        "files": sorted({file_assets[r] for r in hosts_rel if r in file_assets}),
+    }
+    (SITE / "_data" / "preserved_hosts.json").write_text(
+        json.dumps(preserved_hosts, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
     )
 
     # ------------------------------------------------------------------
@@ -1814,17 +1861,25 @@ def main() -> int:
     }
     (SITE / "index.md").write_text(front_matter(home_front) + "\n".join(home_lines), encoding="utf-8")
 
+    recovered_count = sum(1 for a in articles.values() if a.get("recovered_from_pdf"))
     about_lines = [
         "Это статическая архивная версия материалов сайта **Генофонд.рф**, "
-        "собранная из сохранённых копий Wayback Machine.",
+        "собранная из веб-архива и, где это было возможно, из свежей копии сайта.",
         "",
-        "Тексты статей и метаданные извлечены из страниц Wayback Machine, перекрёстные ссылки "
+        "Тексты статей и метаданные извлечены из сохранённых страниц, перекрёстные ссылки "
         "между материалами по возможности сохранены. В архивной версии доступны документы, изображения, "
         "аудиозаписи с исходного сайта.",
         "",
-        "Всего 1138 статей, из которых 14 было доступны лишь в pdf-версиях. Текст этих статей восстановлен, "
-        "изображения добавлены в конец статьи, так для pdf сложно автоматически распознать фактическое "
-        "расположение изображений в тексте.",
+        f"Всего {len(articles)} статей. К статьям сохранены комментарии пользователей.",
+    ]
+    if recovered_count:
+        about_lines += [
+            "",
+            f"{recovered_count} статей были доступны лишь в pdf-версиях. Текст этих статей восстановлен, "
+            "изображения добавлены в конец статьи, так для pdf сложно автоматически распознать фактическое "
+            "расположение изображений в тексте.",
+        ]
+    about_lines += [
         "",
         "Инструменты архивации опубликованы на Github: <https://github.com/shurshur/genofondrf-archive>.",
         "",
@@ -1853,7 +1908,9 @@ def main() -> int:
     # README.
     # ------------------------------------------------------------------
     site_bytes = sum(
-        p.stat().st_size for p in SITE.rglob("*") if p.is_file()
+        p.stat().st_size
+        for p in SITE.rglob("*")
+        if p.is_file() and "_site" not in p.relative_to(SITE).parts
     )
     readme = f"""# Генофонд.рф — статическая Markdown-версия
 

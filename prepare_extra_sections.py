@@ -21,6 +21,7 @@ import json
 import os
 import re
 from collections import Counter, defaultdict
+from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
@@ -31,6 +32,7 @@ import build_markdown_site as bm
 ROOT = Path(__file__).resolve().parent
 PUBLIC = ROOT / "public"
 ALL = ROOT / "all"
+ORIG = ROOT / "orig" / "xn--c1acc6aafa1c.xn--p1ai"
 ARTICLES = ROOT / "articles_json"
 RESTORED = ROOT / "restored"
 EXTRA = ROOT / "extra_data"
@@ -117,6 +119,45 @@ def scan_all() -> dict[int, list[dict]]:
     return result
 
 
+def scan_orig() -> dict[int, list[dict]]:
+    result: dict[int, list[dict]] = defaultdict(list)
+    if not ORIG.exists():
+        return result
+    for fn in ORIG.glob("index.html*"):
+        qs = str(fn).split("index.html", 1)[1]
+        if not qs.startswith("?"):
+            continue
+        q = parse_qs(qs[1:], keep_blank_values=True)
+        raw = q.get("page_id", [None])[0]
+        if not raw or not raw.isdigit():
+            continue
+        try:
+            ts = str(int(fn.stat().st_mtime))
+        except OSError:
+            ts = "0"
+        result[int(raw)].append({
+            "file": fn,
+            "timestamp": ts,
+            "query": q,
+            "source": "orig",
+        })
+    return result
+
+
+def source_of(path: Path) -> str:
+    try:
+        path.relative_to(ORIG)
+        return "orig"
+    except ValueError:
+        pass
+    try:
+        path.relative_to(ALL)
+        return "all"
+    except ValueError:
+        pass
+    return "public"
+
+
 def page_title(soup: BeautifulSoup) -> str:
     return clean(soup.title.get_text(" ", strip=True)) if soup.title else ""
 
@@ -171,6 +212,10 @@ def resolve_source_image(src: str, page_file: Path, source: str) -> Path | None:
     candidates = []
     if source == "all":
         candidates.append(page_file.parent / path)
+    elif source == "orig":
+        candidates.append(ORIG / path)
+        candidates.append(page_file.parent / path)
+        candidates.append(PUBLIC / path)
     else:
         candidates.append(PUBLIC / path)
         candidates.append(page_file.parent / path)
@@ -202,7 +247,15 @@ def rewrite_images(content_html: str, page_file: Path, source: str,
 
 
 def extract_article_34352() -> dict:
-    page_file = ALL / "websites" / "генофонд.рф" / "20241204091326" / "?page_id=34352" / "index.html"
+    orig_page = ORIG / "index.html?page_id=34352"
+    if orig_page.exists():
+        page_file = orig_page
+        source_format = "orig"
+        wayback_url = None
+    else:
+        page_file = ALL / "websites" / "генофонд.рф" / "20241204091326" / "?page_id=34352" / "index.html"
+        source_format = "all"
+        wayback_url = "https://web.archive.org/web/20241204091326/https://xn--c1acc6aafa1c.xn--p1ai/?page_id=34352"
     soup = BeautifulSoup(page_file.read_text(encoding="utf-8", errors="ignore"), "lxml")
     main = soup.find("div", id="page-main-content")
     ac = soup.find("div", id="article-content")
@@ -254,8 +307,14 @@ def extract_article_34352() -> dict:
         "thumbnail_caption": None,
         "source": {
             "file": str(page_file.relative_to(ROOT)),
-            "wayback_url": "https://web.archive.org/web/20241204091326/https://xn--c1acc6aafa1c.xn--p1ai/?page_id=34352",
-            "archived_at": "2024-12-04T09:13:26Z",
+            "wayback_url": wayback_url,
+            "archived_at": (
+                datetime.fromtimestamp(page_file.stat().st_mtime, tz=timezone.utc)
+                .isoformat().replace("+00:00", "Z")
+                if source_format == "orig"
+                else "2024-12-04T09:13:26Z"
+            ),
+            "format": source_format,
         },
         "pages_count": 1,
         "content_html": content_html,
@@ -265,7 +324,7 @@ def extract_article_34352() -> dict:
     }
 
 
-def prepare_dictionary(public_map: dict, all_map: dict) -> dict:
+def prepare_dictionary(public_map: dict, all_map: dict, orig_map: dict) -> dict:
     index_file = PUBLIC / "index__q_5ccdeefce8ae1d34.html"
     soup = BeautifulSoup(index_file.read_text(encoding="utf-8", errors="ignore"), "lxml")
     table = soup.find("div", class_="sltable")
@@ -290,6 +349,9 @@ def prepare_dictionary(public_map: dict, all_map: dict) -> dict:
     entries = []
     for pid, title in terms:
         candidates = []
+        for row in orig_map.get(pid, []):
+            if set(row.get("query", {})) <= {"page_id"}:
+                candidates.append(("99999999999999", row["file"], row["source"]))
         for row in public_map.get(pid, []):
             candidates.append((row["timestamp"], row["file"], row["source"]))
         for row in all_map.get(pid, []):
@@ -332,7 +394,8 @@ def prepare_dictionary(public_map: dict, all_map: dict) -> dict:
 
 
 def prepare_authors(public_map: dict, articles: dict) -> dict:
-    page_file = PUBLIC / "index__q_5ccdecfce8ae19ce.html"
+    orig_page = ORIG / "index.html?page_id=45"
+    page_file = orig_page if orig_page.exists() else PUBLIC / "index__q_5ccdecfce8ae19ce.html"
     soup = BeautifulSoup(page_file.read_text(encoding="utf-8", errors="ignore"), "lxml")
     file_pid = {}
     for pid, rows in public_map.items():
@@ -385,11 +448,18 @@ def prepare_authors(public_map: dict, articles: dict) -> dict:
             continue
         link = h2.find("a")
         name = clean(h2.get_text(" ", strip=True))
-        bio_pid = file_pid.get(os.path.basename(link.get("href", "").split("#")[0])) if link else None
+        bio_pid = None
+        if link:
+            href = link.get("href", "")
+            bio_pid = file_pid.get(os.path.basename(href.split("#")[0].split("?")[0]))
+            if bio_pid is None:
+                m = re.search(r"[?&]page_id=(\d+)", href)
+                if m:
+                    bio_pid = int(m.group(1))
         img = table.find("img")
         image = None
         if img and img.get("src"):
-            src_file = resolve_source_image(img.get("src"), page_file, "public")
+            src_file = resolve_source_image(img.get("src"), page_file, source_of(page_file))
             if src_file:
                 nm = safe_name(src_file.name, used_images, f"authors/{name}")
                 dest = RESTORED / "images" / "authors" / nm
@@ -481,16 +551,30 @@ def prepare_qa(public_map: dict, all_map: dict, articles: dict) -> dict:
             continue
         slug = q["question"][0]
         rows.append((wm.group(1), slug, fn))
+    if ORIG.exists():
+        for fn in ORIG.glob("index.html?question=*"):
+            q = parse_qs(str(fn).split("?", 1)[1], keep_blank_values=True)
+            if "question" in q:
+                rows.append(("99999999999999", q["question"][0], fn))
     latest = {}
     for ts, slug, fn in rows:
         if slug not in latest or ts > latest[slug][0]:
             latest[slug] = (ts, fn)
     # Keep list-page order where possible
     list_order = []
-    for fn in [PUBLIC / "index__q_22a1b3faaf912073.html"]:
+    list_files = [PUBLIC / "index__q_22a1b3faaf912073.html"]
+    if ORIG.exists():
+        list_files.insert(0, ORIG / "index.html?post_type=question")
+    for fn in list_files:
+        if not fn.is_file():
+            continue
         s = BeautifulSoup(fn.read_text(encoding="utf-8", errors="ignore"), "lxml")
         for a in s.select("table.expert-questions h3 a"):
             href = a.get("href", "")
+            q = parse_qs(urlparse(href).query, keep_blank_values=True)
+            if "question" in q:
+                list_order.append(q["question"][0])
+                continue
             target = PUBLIC / os.path.basename(href)
             # resolve target slug from its own header
             if target.is_file():
@@ -592,8 +676,9 @@ def prepare_qa(public_map: dict, all_map: dict, articles: dict) -> dict:
         question_html = node_html_between(question_nodes)
         answer_html = node_html_between(answer_nodes)
         group = f"qa/{slug}"
-        question_html = rewrite_images(question_html, fn, "public", group, used_images)
-        answer_html = rewrite_images(answer_html, fn, "public", group, used_images)
+        src_kind = source_of(fn)
+        question_html = rewrite_images(question_html, fn, src_kind, group, used_images)
+        answer_html = rewrite_images(answer_html, fn, src_kind, group, used_images)
         questions.append({
             "slug": slug,
             "title": title,
@@ -641,7 +726,8 @@ def prepare_categories(public_map: dict, all_map: dict) -> dict:
 
 
 def prepare_toc(articles: dict) -> dict:
-    fn = PUBLIC / "index__q_f1babe385f153f37.html"
+    orig_fn = ORIG / "index.html?page_id=7564"
+    fn = orig_fn if orig_fn.exists() else PUBLIC / "index__q_f1babe385f153f37.html"
     pg = fn.read_text(encoding="utf-8", errors="ignore")
     m = re.search(r"\$scope\.contents\s*=\s*JSON\.parse\('(.*?)'\)", pg, re.S)
     if not m:
@@ -699,7 +785,12 @@ def main() -> int:
     print("Scanning public and all archives...", flush=True)
     public_map = scan_public()
     all_map = scan_all()
-    print(f"public pids {len(public_map)}, all pids {len(all_map)}", flush=True)
+    orig_map = scan_orig()
+    print(
+        f"public pids {len(public_map)}, all pids {len(all_map)}, "
+        f"orig pids {len(orig_map)}",
+        flush=True,
+    )
 
     articles = {}
     for path in ARTICLES.glob("*.json"):
@@ -717,7 +808,7 @@ def main() -> int:
     articles[34352] = a34352
 
     print("Preparing dictionary...", flush=True)
-    dictionary = prepare_dictionary(public_map, all_map)
+    dictionary = prepare_dictionary(public_map, all_map, orig_map)
     print("dictionary terms", len(dictionary["terms"]), flush=True)
     write_json(EXTRA / "dictionary.json", dictionary)
 

@@ -471,7 +471,8 @@ def build_qa(extra_data, articles, assets, local_pages, url_to_local) -> None:
         )
         rendered.append((q, qmd.strip(), amd.strip()))
 
-    chunks = [rendered[i:i + 16] for i in range(0, len(rendered), 16)]
+    per_page = max(1, math.ceil(len(rendered) / 4))
+    chunks = [rendered[i:i + per_page] for i in range(0, len(rendered), per_page)]
     pages_total = len(chunks)
 
     def item_md(q, qmd, amd, *, link_title=False) -> str:
@@ -705,7 +706,12 @@ def append_css() -> None:
 def update_readme() -> None:
     path = SITE / "README.md"
     text = path.read_text(encoding="utf-8") if path.exists() else "# Сайт\n"
-    site_bytes = sum(p.stat().st_size for p in SITE.rglob("*") if p.is_file())
+    # _site is Jekyll's generated preview output; it is not part of the archive.
+    site_bytes = sum(
+        p.stat().st_size
+        for p in SITE.rglob("*")
+        if p.is_file() and "_site" not in p.relative_to(SITE).parts
+    )
     text = re.sub(
         r"около \*\*[\d.]+ ГБ\*\*",
         f"около **{site_bytes / (1024 ** 3):.1f} ГБ**",
@@ -719,8 +725,12 @@ def update_readme() -> None:
         text,
         count=1,
     )
-    image_count = len(list((SITE / "assets" / "images").glob("*")))
-    file_count = len(list((SITE / "assets" / "files").glob("*")))
+    image_count = sum(
+        1 for p in (SITE / "assets" / "images").rglob("*") if p.is_file()
+    )
+    file_count = sum(
+        1 for p in (SITE / "assets" / "files").rglob("*") if p.is_file()
+    )
     text = re.sub(
         r"`assets/images/` — \d+ изображений",
         f"`assets/images/` — {image_count} изображений",
@@ -733,20 +743,38 @@ def update_readme() -> None:
         text,
         count=1,
     )
+    dictionary_count = len(load_json(EXTRA / "dictionary.json")["terms"])
+    qa_count = len(load_json(EXTRA / "qa.json")["questions"])
     marker = "## Дополнительные восстановленные разделы"
-    if marker in text:
-        path.write_text(text, encoding="utf-8")
-        return
-    text += f"""
+    if marker not in text:
+        text += f"""
 
 {marker}
 
-- `/articles/34352.html` — восстановленная статья из старого архива `all/`.
-- `/dictionary/` — Словарик: список по буквам алфавита и 715 словарных статей.
+- `/articles/34352.html` — статья, добавленная из дополнительного архива.
+- `/dictionary/` — Словарик: список по буквам алфавита и {dictionary_count} словарных статей.
 - `/authors/` — Об авторах и экспертах: карточки авторов и списки их статей.
-- `/qa/` — Вопросы и ответы: 61 вопрос, 4 страницы списка и отдельные страницы вопросов.
+- `/qa/` — Вопросы и ответы: {qa_count} вопрос, 4 страницы списка и отдельные страницы вопросов.
 - `/toc/` — Оглавление: статическая таблица на 1086 строк, разбитая на 11 страниц.
 """
+    text = re.sub(
+        r"`/articles/34352\.html` — .*",
+        "`/articles/34352.html` — статья, добавленная из дополнительного архива.",
+        text,
+        count=1,
+    )
+    text = re.sub(
+        r"`/dictionary/` — Словарик: список по буквам алфавита и \d+ словарных статей\.",
+        f"`/dictionary/` — Словарик: список по буквам алфавита и {dictionary_count} словарных статей.",
+        text,
+        count=1,
+    )
+    text = re.sub(
+        r"`/qa/` — Вопросы и ответы: \d+ вопрос, 4 страницы списка и отдельные страницы вопросов\.",
+        f"`/qa/` — Вопросы и ответы: {qa_count} вопрос, 4 страницы списка и отдельные страницы вопросов.",
+        text,
+        count=1,
+    )
     path.write_text(text, encoding="utf-8")
 
 
@@ -847,6 +875,16 @@ def prune_assets() -> None:
         except Exception:
             continue
         used.update(pattern.findall(text))
+    # Keep every external dependency copied from public/_hosts, including the
+    # ones that are not referenced by the generated pages.
+    manifest = SITE / "_data" / "preserved_hosts.json"
+    if manifest.is_file():
+        try:
+            preserved = json.loads(manifest.read_text(encoding="utf-8"))
+        except Exception:
+            preserved = {}
+        for values in preserved.values():
+            used.update(values or [])
     removed = 0
     for sub in ("images", "files"):
         directory = SITE / "assets" / sub
@@ -884,8 +922,8 @@ def main() -> int:
     remove_dictionary_category()
     fix_original_links(page_map, page_titles)
     fix_portal_text()
-    update_readme()
     prune_assets()
+    update_readme()
     print("Extra sections done.", flush=True)
     return 0
 
