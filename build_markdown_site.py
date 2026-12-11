@@ -44,6 +44,7 @@ RECOVERED = ROOT / "recovered_pdf"
 RESTORED = ROOT / "restored"
 ORIG = ROOT / "orig" / "xn--c1acc6aafa1c.xn--p1ai"
 SITE = ROOT / "site"
+OVERRIDES = ROOT / "overrides"
 MEDIA_ROOTS = ([ORIG] if ORIG.exists() else []) + [PUBLIC, RECOVERED, RESTORED]
 
 INTERNAL_HOST_MARKERS = ("xn--c1acc6aafa1c", "генофонд")
@@ -373,11 +374,347 @@ def fix_markdown(md: str) -> str:
     return md.strip() + "\n"
 
 
+INLINE_FORMAT_TAGS = ["strong", "b", "em", "i"]
+LIST_DOT_TOKEN = "\ue000"
+LIST_START_TOKEN_PREFIX = "GENOFONDLISTSTART"
+
+
+def _ws_only(value: str) -> bool:
+    return not value.replace("\xa0", " ").strip()
+
+
+BLOCK_TAGS = [
+    "p", "div", "table", "ul", "ol", "blockquote", "pre",
+    "h1", "h2", "h3", "h4", "h5", "h6",
+    "section", "article", "aside", "header", "footer",
+    "figure", "figcaption", "hr",
+]
+
+
+def normalize_span_wrappers(soup: BeautifulSoup) -> None:
+    """Unwrap inline ``<span>`` wrappers.
+
+    Spans often carry only visual styles that the archive does not reproduce.
+    Unwrapping them also exposes line breaks and emphasis directly, which
+    makes the Markdown conversion much more predictable.
+    """
+    for span in soup.find_all("span"):
+        if span.get("id"):
+            continue
+        span.unwrap()
+
+
+def normalize_div_wrappers(soup: BeautifulSoup) -> None:
+    """Unwrap simple ``<div>`` wrappers and drop empty ones.
+
+    Pandoc preserves ``<div>`` blocks in Markdown, and kramdown does not parse
+    Markdown inside raw HTML by default.  Plain divs that only wrap inline
+    content are safer as ordinary paragraphs.
+    """
+    for div in soup.find_all("div"):
+        if div.attrs:
+            continue
+        if div.find(BLOCK_TAGS):
+            continue
+        if not div.get_text(strip=True) and not div.find(["img", "br", "audio", "video"]):
+            div.decompose()
+        else:
+            div.unwrap()
+
+
+def normalize_inline_formatting(soup: BeautifulSoup) -> None:
+    """Make inline formatting safe for Markdown conversion.
+
+    html2text produces ambiguous sequences such as ``** ** _text_**`` when an
+    inline tag contains only whitespace, or when whitespace sits at the edge
+    of a tag.  Remove whitespace-only tags and move edge whitespace outside
+    the tag, so that the resulting Markdown is unambiguous.
+    """
+    for tag in soup.find_all(INLINE_FORMAT_TAGS):
+        if tag.find(["img", "audio", "video"]):
+            continue
+        text = tag.get_text()
+        has_br = tag.find("br") is not None
+        if has_br and _ws_only(text):
+            tag.unwrap()
+            continue
+        if has_br:
+            continue
+        if text and _ws_only(text):
+            tag.replace_with(NavigableString(" "))
+        elif not text:
+            tag.unwrap()
+
+    for _ in range(8):
+        changed = False
+        for tag in soup.find_all(INLINE_FORMAT_TAGS):
+            if tag.parent is None:
+                continue
+            # A line break at the edge of an inline tag produces a closing
+            # marker on its own line, which Markdown cannot parse reliably.
+            while tag.contents and getattr(tag.contents[-1], "name", None) == "br":
+                line_break = tag.contents[-1].extract()
+                tag.insert_after(line_break)
+                changed = True
+            while tag.contents and getattr(tag.contents[0], "name", None) == "br":
+                line_break = tag.contents[0].extract()
+                tag.insert_before(line_break)
+                changed = True
+            if tag.contents:
+                first = tag.contents[0]
+                if isinstance(first, NavigableString):
+                    value = str(first)
+                    match = re.match(r"^[\s\u00a0]+", value)
+                    if match:
+                        whitespace = match.group(0)
+                        rest = value[match.end():]
+                        if rest:
+                            first.replace_with(NavigableString(rest))
+                        else:
+                            first.extract()
+                        tag.insert_before(NavigableString(whitespace))
+                        changed = True
+            if tag.contents:
+                last = tag.contents[-1]
+                if isinstance(last, NavigableString):
+                    value = str(last)
+                    match = re.search(r"[\s\u00a0]+$", value)
+                    if match:
+                        whitespace = match.group(0)
+                        rest = value[:match.start()]
+                        if rest:
+                            last.replace_with(NavigableString(rest))
+                        else:
+                            last.extract()
+                        tag.insert_after(NavigableString(whitespace))
+                        changed = True
+        if not changed:
+            break
+
+    for tag in soup.find_all(INLINE_FORMAT_TAGS):
+        if not tag.get_text() and not tag.find(["img", "br"]):
+            tag.unwrap()
+
+
+def escape_paragraph_list_numbers(soup: BeautifulSoup) -> None:
+    """Keep ``2.<em>text</em>`` a paragraph instead of an accidental list.
+
+    html2text inserts a space after the dot when an inline tag follows it,
+    which makes the paragraph look like an ordered-list item.  Replace the dot
+    with a private-use marker and restore it as an escaped dot after conversion.
+    """
+    for paragraph in soup.find_all("p"):
+        if paragraph.find_parent(["li", "ol", "ul"]):
+            continue
+        first = paragraph.contents[0] if paragraph.contents else None
+        if not isinstance(first, NavigableString):
+            continue
+        value = str(first)
+        match = re.match(r"^([\s\u00a0]*)(\d+)\.(?!\s)", value)
+        if not match:
+            continue
+        dot_end = match.end()
+        if value[dot_end:]:
+            # The dot is followed by ordinary text; no Markdown ambiguity.
+            continue
+        sibling = first.next_sibling
+        while isinstance(sibling, NavigableString) and _ws_only(str(sibling)):
+            sibling = sibling.next_sibling
+        if not getattr(sibling, "name", None):
+            continue
+        first.replace_with(
+            NavigableString(value[:dot_end - 1] + LIST_DOT_TOKEN + value[dot_end:])
+        )
+
+
+def add_ordered_list_markers(soup: BeautifulSoup) -> dict[str, int]:
+    """Insert temporary markers after ordered lists with a non-1 start.
+
+    Kramdown ignores the number written in the Markdown list itself.  It does
+    honour the IAL ``{: start="N"}`` placed immediately after the list, so we
+    add a marker paragraph and replace it with the IAL after conversion.
+    """
+    markers: dict[str, int] = {}
+    counter = 0
+    for ordered_list in soup.find_all("ol"):
+        raw_start = ordered_list.get("start")
+        if raw_start is None:
+            continue
+        try:
+            start = int(str(raw_start).strip())
+        except (TypeError, ValueError):
+            continue
+        if start == 1:
+            continue
+        # Nested lists need a different IAL placement; leave them to overrides.
+        if ordered_list.find_parent("li") is not None:
+            continue
+        counter += 1
+        token = f"{LIST_START_TOKEN_PREFIX}{counter}TOKEN"
+        markers[token] = start
+        marker = soup.new_tag("p")
+        marker.string = token
+        ordered_list.insert_after(marker)
+    return markers
+
+
+def apply_ordered_list_markers(md: str, markers: dict[str, int]) -> str:
+    for token, start in markers.items():
+        ial = f'{{: start="{start}"}}'
+        pattern = re.compile(rf"\n+{re.escape(token)}\n+")
+        md, count = pattern.subn(f"\n{ial}\n\n", md)
+        if count == 0:
+            md = md.replace(token, ial)
+    return md
+
+
+def convert_with_pandoc(html_text: str) -> str | None:
+    try:
+        result = subprocess.run(
+            ["pandoc", "-f", "html", "-t", "markdown", "--wrap=none"],
+            input=html_text,
+            text=True,
+            capture_output=True,
+            check=True,
+        )
+        return result.stdout
+    except (OSError, subprocess.CalledProcessError) as exc:
+        print(f"pandoc failed ({exc}); keeping html2text output", file=sys.stderr)
+        return None
+
+
+AMBIGUOUS_MARKDOWN_PATTERNS = [
+    re.compile(r"\*\*\*\*"),
+    re.compile(r"\*\*\s+_"),
+    re.compile(r"_\s+\*\*"),
+    # Two separate strong spans inside one italic span.
+    re.compile(r"_[^\n]*\*\*\s+\*\*[^\n]*_"),
+    re.compile(r"\*\*\*[^\n]*\*\*\s+\*\*"),
+]
+
+
+def markdown_is_ambiguous(md: str) -> bool:
+    return any(pattern.search(md) for pattern in AMBIGUOUS_MARKDOWN_PATTERNS)
+
+
+RAW_BLOCK_PREFIX = "GENOFONDRAWBLOCK"
+RAW_INLINE_PREFIX = "GENOFONDRAWINLINE"
+
+
+def _has_complex_inline(block) -> bool:
+    """Return True when Markdown cannot represent the inline structure safely."""
+    top_level = [
+        tag for tag in block.find_all(INLINE_FORMAT_TAGS)
+        if tag.find_parent(INLINE_FORMAT_TAGS) is None
+    ]
+    nested = any(
+        tag.find(INLINE_FORMAT_TAGS) is not None
+        for tag in top_level
+    )
+    if len(top_level) >= 2 and nested:
+        return True
+    for tag in block.find_all(INLINE_FORMAT_TAGS):
+        # Literal asterisks/underscores inside emphasis are interpreted by
+        # Markdown, so preserve such fragments as raw HTML.
+        if "*" in tag.get_text() or "_" in tag.get_text():
+            return True
+        direct = tag.find_all(INLINE_FORMAT_TAGS, recursive=False)
+        if len(direct) >= 2:
+            return True
+        for child in direct:
+            if len(child.find_all(INLINE_FORMAT_TAGS)) >= 2:
+                return True
+    return False
+
+
+def _should_protect_list(ordered_list) -> bool:
+    """Preserve complex ordered lists as HTML instead of Markdown."""
+    if ordered_list.find("ol") is not None:
+        # Nested lists and their numbering are safer as raw HTML.
+        return True
+    raw_start = ordered_list.get("start")
+    if raw_start is None:
+        return False
+    try:
+        start = int(str(raw_start).strip())
+    except (TypeError, ValueError):
+        return False
+    if start == 1:
+        return False
+    return ordered_list.find(["img", "div", "p", "table"]) is not None
+
+
+def protect_complex_inline_blocks(soup: BeautifulSoup) -> tuple[dict, dict]:
+    """Replace ambiguous inline blocks with temporary raw-HTML markers.
+
+    Markdown cannot represent structures such as
+    ``<em><strong>a</strong> <strong>b</strong></em>`` unambiguously.
+    Preserve those blocks as raw HTML instead of risking broken emphasis.
+    """
+    blocks: dict[str, str] = {}
+    inline: dict[str, str] = {}
+    counter = 0
+    for block in soup.find_all(["p", "li", "table", "ol"]):
+        if block.parent is None:
+            continue
+        if block.name != "table" and block.find_parent("table") is not None:
+            continue
+        ancestor_ol = block.find_parent("ol")
+        if block.name != "ol" and ancestor_ol is not None and ancestor_ol.parent is None:
+            continue
+        if block.find_parent("li") is not None and block.name in {"p", "table"}:
+            continue
+        if block.name == "ol":
+            if not _should_protect_list(block):
+                continue
+        elif block.name == "table":
+            # Tables are better preserved as HTML: html2text's table
+            # conversion loses cell structure and can introduce stray
+            # emphasis markers.
+            pass
+        elif not _has_complex_inline(block):
+            continue
+        counter += 1
+        if block.name in {"p", "table", "ol"}:
+            token = f"{RAW_BLOCK_PREFIX}{counter}TOKEN"
+            blocks[token] = str(block)
+            marker = soup.new_tag("p")
+            marker.string = token
+            block.replace_with(marker)
+        else:
+            token = f"{RAW_INLINE_PREFIX}{counter}TOKEN"
+            inline[token] = block.decode_contents()
+            block.clear()
+            block.append(NavigableString(token))
+    return blocks, inline
+
+
+def apply_raw_html_markers(md: str, blocks: dict[str, str], inline: dict[str, str]) -> str:
+    for token, raw_html in blocks.items():
+        pattern = re.compile(rf"(?m)^([ \t]*(?:>[ \t]*)*){re.escape(token)}[ \t]*$")
+
+        def repl(match, raw_html=raw_html):
+            prefix = match.group(1)
+            if prefix:
+                return "\n".join(prefix + line for line in raw_html.splitlines())
+            return raw_html
+
+        md = pattern.sub(repl, md)
+    for token, raw_html in inline.items():
+        md = md.replace(token, raw_html)
+    return md
+
+
 def render_markdown(article: dict, local_pages: dict, article_pids: set[int],
                     assets: dict[str, str], file_assets: dict[str, str],
                     url_to_local: dict, missing_images: Counter) -> str:
     pid = article["page_id"]
     soup = BeautifulSoup(article["content_html"], "lxml")
+
+    normalize_div_wrappers(soup)
+    normalize_span_wrappers(soup)
+    normalize_inline_formatting(soup)
+    escape_paragraph_list_numbers(soup)
 
     for tag in soup.find_all(["script", "style", "noscript"]):
         tag.decompose()
@@ -589,7 +926,27 @@ def render_markdown(article: dict, local_pages: dict, article_pids: set[int],
         else:
             a["href"] = new_href
 
-    md = make_html2text().handle(str(soup))
+    raw_blocks, raw_inline = protect_complex_inline_blocks(soup)
+    list_markers = add_ordered_list_markers(soup)
+
+    converter = os.environ.get("GENOFOND_MARKDOWN_CONVERTER", "html2text").strip().lower()
+    if converter == "pandoc":
+        md = convert_with_pandoc(str(soup)) or make_html2text().handle(str(soup))
+    else:
+        md = make_html2text().handle(str(soup))
+        # Optional experiment: pandoc handles some ambiguous emphasis better,
+        # but it preserves <div> blocks that kramdown then treats as raw HTML.
+        if (
+            os.environ.get("GENOFOND_PANDOC_FALLBACK") == "1"
+            and markdown_is_ambiguous(md)
+            and shutil.which("pandoc")
+        ):
+            pandoc_md = convert_with_pandoc(str(soup))
+            if pandoc_md:
+                md = pandoc_md
+    md = apply_raw_html_markers(md, raw_blocks, raw_inline)
+    md = apply_ordered_list_markers(md, list_markers)
+    md = md.replace(LIST_DOT_TOKEN, r"\.")
     for marker, snippet in audio_markers.items():
         md = md.replace(marker, snippet)
     return fix_markdown(md)
@@ -1586,12 +1943,25 @@ def main() -> int:
         if description:
             front["description"] = description
 
-        body = render_markdown(
-            article, local_pages, article_pids, assets,
-            file_assets, url_to_local, missing_images,
-        )
         out = SITE / "articles" / f"{pid}.md"
-        out.write_text(front_matter(front) + body, encoding="utf-8")
+        override = OVERRIDES / "articles" / f"{pid}.md"
+        if override.is_file():
+            override_text = override.read_text(encoding="utf-8")
+            if override_text.startswith("---\n"):
+                # A full override with its own front matter.
+                out.write_text(override_text, encoding="utf-8")
+            else:
+                # A body-only override; metadata still comes from the archive.
+                out.write_text(
+                    front_matter(front) + override_text.rstrip() + "\n",
+                    encoding="utf-8",
+                )
+        else:
+            body = render_markdown(
+                article, local_pages, article_pids, assets,
+                file_assets, url_to_local, missing_images,
+            )
+            out.write_text(front_matter(front) + body, encoding="utf-8")
         if i % 250 == 0:
             print(f"  {i}/{len(articles)} articles...", flush=True)
 

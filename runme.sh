@@ -23,6 +23,9 @@ python prepare_extra_sections.py
 # Этот скрипт также вызывает build_extra_sections.py, поэтому отдельно его запускать не нужно
 python build_markdown_site.py
 
+# Проверка проблемных мест Markdown-конвертации (отчёт markdown_issues_report.txt)
+python check_markdown_issues.py || true
+
 # Генерация сайта с помощью jekyll
 cd site
 jekyll b
