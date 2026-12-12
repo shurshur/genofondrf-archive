@@ -1456,6 +1456,20 @@ a:hover { color: #892000; }
 
 .main-column { min-width: 0; }
 
+/* Нумерованные списки не сдвигаем вправо: так они ближе к текстовым
+   спискам вида «1. ...». Вложенные списки сохраняют отступ. */
+.article-content ol {
+  padding-left: 0;
+  list-style-position: inside;
+}
+.article-content ol ol,
+.article-content ol ul,
+.article-content ul ol,
+.article-content ul ul {
+  padding-left: 1.5em;
+  list-style-position: outside;
+}
+
 .breadcrumbs {
   margin: 0 0 20px;
   color: #aea199;
