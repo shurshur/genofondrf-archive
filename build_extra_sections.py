@@ -220,6 +220,19 @@ def build_asset_map(extra_data, articles: dict) -> dict[str, str]:
         bm.copy_if_needed(abs_path, dest)
         assets[rel] = name
         assets[src] = name
+
+    # Merge extra-section images into the asset map used by relativize_site.py.
+    manifest_path = ROOT / "asset_map.json"
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except Exception:
+        manifest = {}
+    manifest.setdefault("images", {}).update(assets)
+    manifest.setdefault("files", {})
+    manifest_path.write_text(
+        json.dumps(manifest, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
     return assets
 
 

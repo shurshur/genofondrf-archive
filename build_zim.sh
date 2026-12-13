@@ -5,16 +5,18 @@ set -euo pipefail
 #cp public/favicon.png site/_site
 convert public/static/favicon_192x192.png -resize 48x48 site/_site/favicon.png
 
-# Создадим файл редиректов, чтобы ссылки типа /toc/ корректно работали
-cd site/_site
-find . -mindepth 2 -name "index.html" | sed 's|^\./||' | \
-  awk -F'/index.html' '{print $1"/\tIndex\t"$1"/index.html\n"$1"\tIndex\t"$1"/index.html"}' > ../../redirects.tsv
-cd ../..
+# Переписываем внутренние ссылки в относительные файловые пути.  Это нужно
+# для kiwix-serve, Android и других читалок ZIM.  Ссылки с data-no-relativize
+# (например, «Оригинальная страница») остаются абсолютными.
+python3 relativize_site.py site/_site
 
-# zimwriterfs из состава zim-tools 3.1.0 в Ubuntu 22.04 имеет баг с обработкой redirects.tsv,
-# который исправили # только в версии 3.3.0. Чтобы решить эту проблему, нужна версия не ниже
-# 3.3.0, путь к которой можно указать в переменной ZIMWRITERFS
+# redirects.tsv больше не нужен: relativize_site.py переписывает ссылки на
+# директории в явные .../index.html.  Поэтому подойдёт и zimwriterfs из
+# zim-tools 3.1.0; ZIMWRITERFS можно переопределить при необходимости.
 ZIMWRITERFS="${ZIMWRITERFS:-zimwriterfs}"
+
+# zimwriterfs отказывается перезаписывать существующий файл
+rm -f genofond.zim
 
 $ZIMWRITERFS \
   --welcome=index.html \
@@ -24,6 +26,5 @@ $ZIMWRITERFS \
   --description="Синтез наук об этногенезе" \
   --creator="ShurShur" \
   --publisher="Генофонд.рф" \
-  -r redirects.tsv \
   site/_site/ \
   genofond.zim

@@ -1262,8 +1262,8 @@ layout: default
     {{ content }}
   </div>
   <footer class="article-footer">
-    {% if page.source_wayback %}<a href="{{ page.source_wayback }}">Архивная копия</a>{% endif %}
-    {% if page.source_url %}<a href="{{ page.source_url }}">Оригинальная страница</a>{% endif %}
+    {% if page.source_wayback %}<a href="{{ page.source_wayback }}" data-no-relativize="1">Архивная копия</a>{% endif %}
+    {% if page.source_url %}<a href="{{ page.source_url }}" data-no-relativize="1">Оригинальная страница</a>{% endif %}
   </footer>
 </article>
 """,
@@ -1914,6 +1914,17 @@ def main() -> int:
         encoding="utf-8",
     )
 
+    # Map original archive paths to copied asset names.  relativize_site.py
+    # uses this for internal absolute URLs such as /wp-content/uploads/...
+    asset_map = {
+        "images": {rel: name for rel, name in assets.items()},
+        "files": {rel: name for rel, name in file_assets.items()},
+    }
+    (ROOT / "asset_map.json").write_text(
+        json.dumps(asset_map, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+
     # ------------------------------------------------------------------
     # Article Markdown pages.
     # ------------------------------------------------------------------
@@ -2266,7 +2277,7 @@ def main() -> int:
         "",
         "Инструменты архивации опубликованы на Github: <https://github.com/shurshur/genofondrf-archive>.",
         "",
-        "Команда оригинального сайта «Генофонд.рф» <https://генофонд.рф/>:",
+        "Команда оригинального сайта «Генофонд.рф»:",
         "",
         "* **Балановский Олег Павлович***, координатор сайта, д.б.н., "
         "рук. лаборатории геномной географии Института общей генетики РАН.",

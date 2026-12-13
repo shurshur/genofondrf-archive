@@ -6,4 +6,6 @@ articles_json
 redirects.tsv
 markdown_issues_report.txt
 markdown_issues.json
+asset_map.json
+relativize_report.txt
 __pycache__/
