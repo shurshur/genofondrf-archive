@@ -55,7 +55,8 @@ pdf-версиях, восстановлены из HTML, если он нашё
 * [webarchive-downloader-rust](https://github.com/vitaly-zdanevich/webarchive_downloader_rust)
   для скачивания файлов из веб-архива;
 * **jekyll** (apt install jekyll) для генерации статического сайта;
-* **zim-tools** (apt install zim-tools) для создания zim-файла;
+* **zim-tools** (apt install zim-tools) для создания zim-файла; требуется zim-tools версии не ниже
+  3.3.0, так как в более ранних версиях присутствует критический баг обработки redirects.tsv.
 * **poppler-utils** (apt install poppler-utils) для извлечения текста и картинок из pdf;
 * Некоторые страницы взяты из отдельного ранее сделанного архива, созданного с помощью
   **wayback_machine_downloader** (запускался с ключом -s в каталоге all/), поскольку

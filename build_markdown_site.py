@@ -1186,7 +1186,7 @@ exclude:
   </ul>
 </div>
 <div class="widget">
-  <h2>Избранное</h2>
+  <h2>Самые обсуждаемые статьи</h2>
   <ul class="nav-list nav-list-small featured">
   {% for item in site.data.featured %}
     <li><a href="{{ item.url | relative_url }}">{{ item.title | escape }}</a>{% if item.comments_count %}<span class="count">{{ item.comments_count }}</span>{% endif %}</li>
@@ -1307,7 +1307,6 @@ layout: default
     </p>
     <p class="comments-summary">
       Всего комментариев: {{ page.comments_count }}. Страница {{ page.page_number }} из {{ page.pages_total }}.
-      Комментарии собраны из всех доступных архивных версий страницы.
     </p>
   </header>
   {% include comments_pagination.html %}
@@ -2193,7 +2192,7 @@ def main() -> int:
         articles.values(),
         key=lambda a: (int(a.get("comments_count") or 0), a.get("published_at") or ""),
         reverse=True,
-    )[:10]
+    )[:20]
     featured_data = [
         {
             "title": clean_ws(a.get("title")),

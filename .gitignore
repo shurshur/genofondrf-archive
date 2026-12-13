@@ -3,6 +3,7 @@ site/
 recovered_pdf/
 articles_json
 *.zim
+redirects.tsv
 markdown_issues_report.txt
 markdown_issues.json
 __pycache__/
