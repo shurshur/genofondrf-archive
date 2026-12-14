@@ -1,9 +1,8 @@
 #!/bin/bash
 set -euo pipefail
 
-# Для zim картинка должна иметь размер 48x48, поэтому картинка размера 16x16 не подходит
-#cp public/favicon.png site/_site
-convert public/static/favicon_192x192.png -resize 48x48 site/_site/favicon.png
+# Для zim картинка должна иметь размер 48x48
+convert favicon_512.png -resize 48x48 site/_site/favicon_48x48.png
 
 # Переписываем внутренние ссылки в относительные файловые пути.  Это нужно
 # для kiwix-serve, Android и других читалок ZIM.  Ссылки с data-no-relativize
@@ -20,7 +19,7 @@ rm -f genofond.zim
 
 $ZIMWRITERFS \
   --welcome=index.html \
-  --illustration=favicon.png \
+  --illustration=favicon_48x48.png \
   --language=rus \
   --title="Генофонд.рф" \
   --description="Синтез наук об этногенезе" \

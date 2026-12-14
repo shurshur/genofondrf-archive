@@ -1082,6 +1082,29 @@ def category_breadcrumbs(prefix: tuple[str, ...], slug_map: dict[tuple[str, ...]
     return crumbs
 
 
+FAVICON_SRC = ROOT / "favicon_512.png"
+
+
+def write_favicons() -> None:
+    """Copy the source favicon and generate a multi-size .ico for the site."""
+    if not FAVICON_SRC.is_file():
+        return
+    shutil.copy2(FAVICON_SRC, SITE / "favicon.png")
+    try:
+        from PIL import Image
+    except Exception:
+        return
+    try:
+        with Image.open(FAVICON_SRC) as image:
+            image.save(
+                SITE / "favicon.ico",
+                format="ICO",
+                sizes=[(16, 16), (32, 32), (48, 48), (64, 64)],
+            )
+    except Exception as exc:
+        print(f"warning: cannot create favicon.ico: {exc}", file=sys.stderr)
+
+
 def write_site_skeleton() -> None:
     SITE.mkdir(parents=True, exist_ok=True)
     (SITE / "_data").mkdir(exist_ok=True)
@@ -1116,6 +1139,8 @@ exclude:
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{% if page.title %}{{ page.title | escape }} | {% endif %}{{ site.title | escape }}</title>
 <meta name="description" content="{{ page.description | default: site.description | escape }}">
+<link rel="icon" href="{{ '/favicon.ico' | relative_url }}" sizes="any">
+<link rel="icon" type="image/png" sizes="512x512" href="{{ '/favicon.png' | relative_url }}">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=PT+Sans:wght@400;700&family=PT+Serif:wght@400;700&display=swap" rel="stylesheet">
@@ -1709,6 +1734,8 @@ a:hover { color: #892000; }
 """,
         encoding="utf-8",
     )
+
+    write_favicons()
 
     (SITE / ".gitignore").write_text("_site/\n.jekyll-cache/\n.sass-cache/\n", encoding="utf-8")
 
@@ -2320,6 +2347,7 @@ def main() -> int:
 - `assets/images/` — {len(set(assets.values()))} изображений, включая крупные оригиналы.
 - `assets/files/` — {len(set(file_assets.values()))} файлов PDF, MP3, DOC, ZIP и других.
 - `assets/css/style.css` — оформление в духе оригинального сайта.
+- `favicon.png`, `favicon.ico` — иконка сайта (512×512 PNG и ICO).
 - `index.md`, `about.md` — главная страница и страница «О сайте».
 
 ## Публикация на GitHub Pages
